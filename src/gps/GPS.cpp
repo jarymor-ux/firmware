@@ -20,6 +20,10 @@
 #include "GPSUpdateScheduling.h"
 #include "cas.h"
 #include "ubx.h"
+#if defined(T_DECK) && defined(USE_PACKET_API) && defined(VIEW_320x240) && __has_include(<TDeckGpsData.h>)
+#define TDECK_GPS_MONITOR 1
+#include "TDeckGpsMonitor.h"
+#endif
 
 #ifdef ARCH_PORTDUINO
 #include "PortduinoGlue.h"
@@ -827,6 +831,12 @@ void GPS::setPowerState(GPSPowerState newState, uint32_t sleepTime)
     // Update the stored GPSPowerstate, and create local copies
     GPSPowerState oldState = powerState;
     powerState = newState;
+#ifdef TDECK_GPS_MONITOR
+    publishMonitor(config.position.fixed_position ? TDeckGpsData::Fixed :
+                   config.position.gps_mode != meshtastic_Config_PositionConfig_GpsMode_ENABLED ? TDeckGpsData::Disabled :
+                   !GPSInitFinished ? TDeckGpsData::Starting :
+                   newState == GPS_ACTIVE ? TDeckGpsData::Listening : TDeckGpsData::Asleep);
+#endif
     LOG_INFO("GPS power state move from %s to %s", getGPSPowerStateString(oldState), getGPSPowerStateString(newState));
 
     switch (newState) {
@@ -1128,7 +1138,28 @@ int32_t GPS::runOnce()
     //   --> If we have a time and a location --> publishUpdate
     //   --> If we had a location before but don't now --> publishUpdate
     //   --> down()
+#ifdef TDECK_GPS_MONITOR
+    const uint32_t now = millis();
+    const bool live = monitorRequested(now);
+    if (live && powerState != GPS_ACTIVE)
+        up();
+    monitor.data.ublox = gnssModel == GNSS_MODEL_UBLOX10;
+    if (live && monitor.data.ublox && (!wasLive || now - lastPoll >= 1000)) {
+        _serial_gps->write(TDeckUbx::polls, sizeof(TDeckUbx::polls));
+        lastPoll = now;
+    }
+    if (live != wasLive) {
+        LOG_INFO("GPS monitor %s", live ? "open" : "closed");
+    }
+    wasLive = live;
+#else
+    constexpr bool live = false;
+#endif
     if (whileActive()) {
+#ifdef TDECK_GPS_MONITOR
+        monitor.data.haveData = true;
+        monitor.data.dataMs = now;
+#endif
         // if we have received valid NMEA claim we are connected
         setConnected();
     }
@@ -1174,7 +1205,35 @@ int32_t GPS::runOnce()
             }
         }
 
-        bool tooLong = scheduling.searchedTooLong();
+#ifdef TDECK_GPS_MONITOR
+        auto &d = monitor.data;
+        static bool skyReported = false;
+        if (!live)
+            skyReported = false;
+        else if (!skyReported && d.haveSky && millis() - d.skyMs < 1000) {
+            LOG_INFO("GPS sky response, %u satellites", d.count);
+            skyReported = true;
+        }
+        // A failed or unsupported UBX poll must not suppress regular NMEA fixes.
+        if (gotLoc) {
+            d.hdop100 = p.HDOP;
+            if (!d.ublox || !monitor.recentSolution(millis())) {
+                d.haveFix = true;
+                d.fixMs = d.solutionMs = now;
+                d.fix = 1;
+                d.used = p.sats_in_view;
+                d.haveUsed = true;
+                d.lat = p.latitude_i;
+                d.lon = p.longitude_i;
+                d.altitude = p.altitude;
+                d.speedMmS = p.ground_speed * 10000 / 36;
+                d.accuracyMm = 0;
+                d.utc = p.timestamp % 86400;
+            }
+        }
+        publishMonitor(config.position.fixed_position ? TDeckGpsData::Fixed : TDeckGpsData::Listening);
+#endif
+        bool tooLong = !live && scheduling.searchedTooLong();
         if (tooLong && !gotLoc) {
             LOG_WARN("Couldn't publish a valid location: didn't get a GPS lock in time");
             // we didn't get a location during this ack window, therefore declare loss of lock
@@ -1200,7 +1259,7 @@ int32_t GPS::runOnce()
             }
 
             // There's a chance we just got a time, so keep going to see if we can get a location too
-            if (tooLong || holdExpired) {
+            if (!live && (tooLong || holdExpired)) {
                 down();
             }
 
@@ -1863,9 +1922,16 @@ bool GPS::whileActive()
         clearBuffer();
     }
 #endif
+#ifdef TDECK_GPS_MONITOR
+    const uint32_t monitorTime = millis();
+#endif
     // First consume any chars that have piled up at the receiver
     while (_serial_gps->available() > 0) {
         int c = _serial_gps->read();
+#ifdef TDECK_GPS_MONITOR
+        if (monitor.data.ublox && monitor.feed(c, monitorTime))
+            continue;
+#endif
         UBXscratch[charsInBuf] = c;
 #ifdef GPS_DEBUG
         debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
