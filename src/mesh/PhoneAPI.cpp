@@ -7,6 +7,7 @@
 #include "Default.h"
 #include "FSCommon.h"
 #include "MeshService.h"
+#include "api/TDeckPhone.h"
 #include "NodeDB.h"
 #include "PacketHistory.h"
 #include "PhoneAPI.h"
@@ -275,6 +276,19 @@ size_t PhoneAPI::getFromRadio(uint8_t *buf)
         return numbytes;
     }
 
+#ifdef TDECK_PHONE_MODE
+    if (api_type == TYPE_SERIAL && TDeckPhone::ownsAPI() && state == STATE_SEND_PACKETS)
+        return 0;
+    // Never replay over RF or into a config handshake. Deliver full original
+    // packets (including IDs/timestamps) only to the Wi-Fi client.
+    if (api_type == TYPE_WIFI && state == STATE_SEND_PACKETS) {
+        memset(&fromRadioScratch, 0, sizeof(fromRadioScratch));
+        if (TDeckPhone::next(fromRadioScratch.packet)) {
+            fromRadioScratch.which_payload_variant = meshtastic_FromRadio_packet_tag;
+            return pb_encode_to_bytes(buf, meshtastic_FromRadio_size, &meshtastic_FromRadio_msg, &fromRadioScratch);
+        }
+    }
+#endif
     if (!available()) {
         return 0;
     }
@@ -866,6 +880,10 @@ bool PhoneAPI::handleToRadioPacket(meshtastic_MeshPacket &p)
 
     lastPortNumToRadio[p.decoded.portnum] = millis();
     service->handleToRadio(p);
+#ifdef TDECK_PHONE_MODE
+    if (api_type == TYPE_WIFI)
+        TDeckPhone::outgoing(p, true);
+#endif
     return true;
 }
 

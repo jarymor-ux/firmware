@@ -2,6 +2,7 @@
 
 #include "api/PacketAPI.h"
 #include "MeshService.h"
+#include "api/TDeckPhone.h"
 #include "PowerFSM.h"
 #include "RadioInterface.h"
 #include "modules/NodeInfoModule.h"
@@ -24,6 +25,15 @@ PacketAPI::PacketAPI(PacketServer *_server)
 
 int32_t PacketAPI::runOnce()
 {
+#ifdef TDECK_PHONE_MODE
+    // Finish the local configuration handshake first. Only one API drains MeshService.
+    if (TDeckPhone::poll()) {
+        // Do not execute stale UI polling requests on a later switch back.
+        while (server->hasData())
+            server->receivePacket();
+        return 50;
+    }
+#endif
     bool success = false;
 #ifndef ARCH_PORTDUINO
     if (config.bluetooth.enabled) {
@@ -63,6 +73,9 @@ bool PacketAPI::receivePacket(void)
             mp->transport_mechanism = meshtastic_MeshPacket_TransportMechanism_TRANSPORT_API;
             printPacket("PACKET FROM QUEUE", mp);
             service->handleToRadio(*mp);
+#ifdef TDECK_PHONE_MODE
+            TDeckPhone::outgoing(*mp, false);
+#endif
             break;
         }
         case meshtastic_ToRadio_want_config_id_tag: {
@@ -98,6 +111,10 @@ bool PacketAPI::sendPacket(void)
             static uint32_t id = 0;
             fromRadioScratch.id = ++id;
             bool result = server->sendPacket(DataPacket<meshtastic_FromRadio>(id, fromRadioScratch));
+#ifdef TDECK_PHONE_MODE
+            if (result && fromRadioScratch.which_payload_variant == meshtastic_FromRadio_packet_tag)
+                TDeckPhone::rememberLocal(fromRadioScratch.packet);
+#endif
             if (!result) {
                 LOG_ERROR("send queue full");
             }
