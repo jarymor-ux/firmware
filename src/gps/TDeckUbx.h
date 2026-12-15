@@ -75,7 +75,11 @@ class TDeckUbx
   public:
     TDeckGpsData data;
     bool recentSolution(uint32_t now) const { return seenPvt && now - lastPvt <= 4000; }
-    static constexpr uint8_t polls[] = {0xb5, 0x62, 1, 7, 0, 0, 8, 9, 0xb5, 0x62, 1, 0x35, 0, 0, 0x36, 0x37};
+    // UBX checksums cover class, id and BOTH bytes of the zero payload length.
+    static constexpr uint8_t polls[] = {
+        0xb5, 0x62, 0x01, 0x07, 0, 0, 0x08, 0x19, // NAV-PVT
+        0xb5, 0x62, 0x01, 0x35, 0, 0, 0x36, 0xa3, // NAV-SAT
+    };
 
     // True if consumed. A partial reply times out so NMEA parsing always resumes.
     bool feed(uint8_t c, uint32_t now)

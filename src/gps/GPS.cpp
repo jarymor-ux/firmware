@@ -1144,7 +1144,12 @@ int32_t GPS::runOnce()
     if (live && powerState != GPS_ACTIVE)
         up();
     monitor.data.ublox = gnssModel == GNSS_MODEL_UBLOX10;
-    if (live && monitor.data.ublox && (!wasLive || now - lastPoll >= 1000)) {
+    // Check both replies once after initialization, without waking a sleeping GPS.
+    // Only the open diagnostic view requests further samples.
+    static bool initialPoll = true;
+    const bool checkReceiver = initialPoll && powerState == GPS_ACTIVE && !config.position.fixed_position;
+    if (monitor.data.ublox && (checkReceiver || (live && (!wasLive || now - lastPoll >= 1000)))) {
+        initialPoll = false;
         _serial_gps->write(TDeckUbx::polls, sizeof(TDeckUbx::polls));
         lastPoll = now;
     }
@@ -1207,12 +1212,14 @@ int32_t GPS::runOnce()
 
 #ifdef TDECK_GPS_MONITOR
         auto &d = monitor.data;
-        static bool skyReported = false;
-        if (!live)
-            skyReported = false;
-        else if (!skyReported && d.haveSky && millis() - d.skyMs < 1000) {
-            LOG_INFO("GPS sky response, %u satellites", d.count);
+        static bool skyReported = false, positionReported = false;
+        if (!skyReported && d.haveSky) {
+            LOG_INFO("GPS NAV-SAT reply, %u satellites reported", d.count);
             skyReported = true;
+        }
+        if (!positionReported && monitor.recentSolution(millis())) {
+            LOG_INFO("GPS NAV-PVT reply, %u satellites used", d.used);
+            positionReported = true;
         }
         // A failed or unsupported UBX poll must not suppress regular NMEA fixes.
         if (gotLoc) {
