@@ -12,6 +12,20 @@
 #include "SPILock.h"
 #include "configuration.h"
 
+#if defined(ARCH_ESP32) && defined(T_DECK)
+#include <esp_ota_ops.h>
+
+bool tDeckUsesLauncher()
+{
+    const auto *app = esp_ota_get_running_partition();
+    if (!app || app->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_0 || app->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MAX)
+        return false;
+
+    const auto *launcher = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_TEST, nullptr);
+    return launcher && launcher->address == 0x10000;
+}
+#endif
+
 // Software SPI is used by MUI so disable SD card here until it's also implemented
 #if defined(HAS_SDCARD) && !defined(SDCARD_USE_SOFT_SPI)
 #include <SD.h>
@@ -358,14 +372,19 @@ void rmDir(const char *dirname)
  */
 __attribute__((weak, noinline)) void preFSBegin() {}
 
-void fsInit()
+bool fsInit()
 {
 #ifdef FSCom
     concurrency::LockGuard g(spiLock);
     preFSBegin();
     if (!FSBegin()) {
         LOG_ERROR("Filesystem mount failed");
-        // assert(0); This auto-formats the partition, so no need to fail here.
+#if defined(ARCH_ESP32) && defined(T_DECK)
+        if (tDeckUsesLauncher()) {
+            LOG_ERROR("Launcher data mount failed. Restore your LittleFS backup before starting Meshtastic.");
+            return false;
+        }
+#endif
     }
 #if defined(ARCH_ESP32)
     LOG_DEBUG("Filesystem files (%d/%d Bytes):", FSCom.usedBytes(), FSCom.totalBytes());
@@ -374,6 +393,7 @@ void fsInit()
 #endif
     listDir("/", 10);
 #endif
+    return true;
 }
 
 /**

@@ -470,7 +470,10 @@ void setup()
 
     OSThread::setup();
 
-    fsInit();
+    if (!fsInit()) {
+        while (true)
+            delay(1000);
+    }
 
 #if !MESHTASTIC_EXCLUDE_I2C
 #if defined(I2C_SDA1) && defined(ARCH_RP2040)

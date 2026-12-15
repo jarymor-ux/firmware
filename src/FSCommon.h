@@ -35,7 +35,12 @@ using namespace STM32_LittleFS_Namespace;
 // ESP32 version
 #include "LittleFS.h"
 #define FSCom LittleFS
+#if defined(T_DECK)
+bool tDeckUsesLauncher();
+#define FSBegin() FSCom.begin(!tDeckUsesLauncher())
+#else
 #define FSBegin() FSCom.begin(true) // format on failure
+#endif
 #define FILE_O_WRITE "w"
 #define FILE_O_READ "r"
 #endif
@@ -48,7 +53,7 @@ using namespace STM32_LittleFS_Namespace;
 using namespace Adafruit_LittleFS_Namespace;
 #endif
 
-void fsInit();
+bool fsInit();
 void fsListFiles();
 bool copyFile(const char *from, const char *to);
 bool renameFile(const char *pathFrom, const char *pathTo);
